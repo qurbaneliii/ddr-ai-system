@@ -5,7 +5,7 @@ import stat
 import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 class UnsafeArchiveError(ValueError):
@@ -38,7 +38,8 @@ def _validated_relative_path(name: str) -> Path:
     path = PurePosixPath(normalized)
     if path.is_absolute() or ".." in path.parts:
         raise UnsafeArchiveError(f"Unsafe archive path: {name!r}")
-    if path.parts and ":" in path.parts[0]:
+    if any(PureWindowsPath(part).is_reserved() or ":" in part or part != part.rstrip(" .")
+           for part in path.parts):
         raise UnsafeArchiveError(f"Drive-qualified archive path: {name!r}")
     if not path.parts:
         raise UnsafeArchiveError("Empty archive entry name")
@@ -52,6 +53,7 @@ def inspect_zip(
     max_uncompressed_bytes: int = 5 * 1024**3,
     max_entry_bytes: int = 1024**3,
     max_ratio: float = 200.0,
+    allow_nested_archives: bool = True,
 ) -> ArchiveInspection:
     archive = Path(archive_path)
     seen: set[str] = set()
@@ -62,9 +64,9 @@ def inspect_zip(
     warnings: list[str] = []
     with zipfile.ZipFile(archive) as bundle:
         infos = bundle.infolist()
+        if len(infos) > max_files:
+            raise UnsafeArchiveError(f"Archive contains {len(infos)} entries; limit is {max_files}")
         files = [info for info in infos if not info.is_dir()]
-        if len(files) > max_files:
-            raise UnsafeArchiveError(f"Archive contains {len(files)} files; limit is {max_files}")
         for info in infos:
             relative = _validated_relative_path(info.filename)
             collision_key = relative.as_posix().casefold().rstrip("/")
@@ -77,7 +79,11 @@ def inspect_zip(
             if info.is_dir():
                 continue
             suffix = relative.suffix.lower()
+            if info.flag_bits & 0x1:
+                raise UnsafeArchiveError("Encrypted archive entry rejected")
             suffixes[suffix or "<none>"] += 1
+            if suffix == ".zip" and not allow_nested_archives:
+                raise UnsafeArchiveError("Nested archives are unsupported")
             if suffix in EXECUTABLE_SUFFIXES:
                 raise UnsafeArchiveError(f"Executable archive entry rejected: {info.filename!r}")
             if suffix not in SUPPORTED_SUFFIXES:
@@ -104,8 +110,22 @@ def inspect_zip(
     )
 
 
-def safe_extract_zip(archive_path: str | Path, destination: str | Path) -> ArchiveInspection:
-    inspection = inspect_zip(archive_path)
+def safe_extract_zip(
+    archive_path: str | Path,
+    destination: str | Path,
+    *,
+    max_files: int = 20_000,
+    max_uncompressed_bytes: int = 5 * 1024**3,
+    max_entry_bytes: int = 1024**3,
+    allow_nested_archives: bool = True,
+) -> ArchiveInspection:
+    inspection = inspect_zip(
+        archive_path,
+        max_files=max_files,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_entry_bytes=max_entry_bytes,
+        allow_nested_archives=allow_nested_archives,
+    )
     target_root = Path(destination).resolve()
     target_root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive_path) as bundle:

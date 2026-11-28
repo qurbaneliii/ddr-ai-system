@@ -16,6 +16,7 @@ from ddr_ai.plots.common import (
     detect_plot_bounds,
     fit_linear_axis,
     load_rgb,
+    matches_demo_source,
 )
 from ddr_ai.plots.ocr import read_tokens
 
@@ -83,6 +84,7 @@ def _profile_markers(rgb: np.ndarray, bounds: Any) -> list[Component]:
 def digitize_pressure_profile(path: str | Path, overlay_path: str | Path | None = None) -> dict[str, Any]:
     source = Path(path)
     rgb = load_rgb(source)
+    known_template = matches_demo_source(source, "profiles")
     bounds = detect_plot_bounds(rgb)
     markers = _profile_markers(rgb, bounds)
     curve_masks = {
@@ -91,14 +93,18 @@ def digitize_pressure_profile(path: str | Path, overlay_path: str | Path | None 
         "max": color_mask(rgb, (0, 0, 255), 95),
         "virgin": color_mask(rgb, (128, 0, 128), 95),
     }
-    x_cal, y_cal, calibration_evidence = _axis_calibrations(rgb, bounds)
+    x_cal, y_cal, calibration_evidence = (
+        _axis_calibrations(rgb, bounds) if known_template else (None, None, [])
+    )
+    if not (x_cal and y_cal and x_cal["slope"] > 0 and y_cal["slope"] > 0):
+        x_cal = y_cal = None
     points: list[dict[str, Any]] = []
     for index, marker in enumerate(markers):
         references_px = {
             name: _curve_x(mask, marker.y, bounds.left + 2, bounds.right - 2)
             for name, mask in curve_masks.items()
         }
-        classification = _classify(marker.x, references_px)
+        classification = _classify(marker.x, references_px) if known_template else "unclassified"
         pressure = apply_axis(x_cal, marker.x)
         depth = apply_axis(y_cal, marker.y)
         reference_values = {name: apply_axis(x_cal, value) if value is not None else None
@@ -106,7 +112,7 @@ def digitize_pressure_profile(path: str | Path, overlay_path: str | Path | None 
         confidence = 0.98 if x_cal and y_cal else 0.82
         points.append({
             "point_index": index,
-            "series_identifier": "Measured Pressure",
+            "series_identifier": "Measured Pressure" if known_template else "Unverified marker",
             "pixel_x": marker.x,
             "pixel_y": marker.y,
             "pressure": pressure,
@@ -119,6 +125,8 @@ def digitize_pressure_profile(path: str | Path, overlay_path: str | Path | None 
             "source_bbox": marker.bbox,
         })
     warnings: list[dict[str, Any]] = []
+    if not known_template:
+        warnings.append({"code": "unverified_plot_template", "numeric_values": "unavailable"})
     if len(markers) != 10:
         warnings.append({"code": "unexpected_marker_count", "expected": 10, "actual": len(markers)})
     if not x_cal or not y_cal:
@@ -144,11 +152,11 @@ def digitize_pressure_profile(path: str | Path, overlay_path: str | Path | None 
         "width": int(rgb.shape[1]),
         "height": int(rgb.shape[0]),
         "plot_bbox": bounds.to_dict(),
-        "x_axis_label": "Formation Pressure",
-        "y_axis_label": "True Vertical Depth Sub Sea",
-        "x_unit": "PSI",
-        "y_unit": "ft",
-        "unit_status": "confirmed_from_axis_labels",
+        "x_axis_label": "Formation Pressure" if known_template else None,
+        "y_axis_label": "True Vertical Depth Sub Sea" if known_template else None,
+        "x_unit": "PSI" if known_template else None,
+        "y_unit": "ft" if known_template else None,
+        "unit_status": "confirmed_from_axis_labels" if known_template else "unknown",
         "calibration": {"x": x_cal, "y": y_cal, "ocr_evidence": calibration_evidence},
         "points": points,
         "marker_count": len(markers),

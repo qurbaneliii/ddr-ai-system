@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -128,8 +129,11 @@ def test_full_seed_idempotency_refusal_sequence_and_reconnect_persistence(
         asset_database_max_mb=1,
         _env_file=None,
     )
-    processed = process_file(upload_path, database_url=target_url, settings=settings)
-    repeated = process_file(upload_path, database_url=target_url, settings=settings)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        processed, repeated = sorted(executor.map(
+            lambda _: process_file(upload_path, database_url=target_url, settings=settings),
+            range(2),
+        ), key=lambda item: item["status"])
     assert processed["status"] == "complete"
     assert repeated["status"] == "skipped_unchanged"
 
@@ -145,6 +149,10 @@ def test_full_seed_idempotency_refusal_sequence_and_reconnect_persistence(
         assert stored is not None
         assert stored.storage_status == "stored"
         assert stored.content_bytes == upload_bytes
+        upload_chunks = session.scalar(
+            select(func.count(RetrievalChunk.id)).where(RetrievalChunk.source_document_id == uploaded_id)
+        )
+        assert upload_chunks is not None and upload_chunks > 0
 
     dispose_engine(target_url)
 
@@ -155,7 +163,7 @@ def test_full_seed_idempotency_refusal_sequence_and_reconnect_persistence(
         persisted_review = session.get(AnomalyReview, inserted_review_id)
         assert persisted_review is not None
         assert persisted_review.reviewer == "postgres-integration-reviewer"
-        assert session.scalar(select(func.count(RetrievalChunk.id))) == original_chunks + inserted_chunks
+        assert session.scalar(select(func.count(RetrievalChunk.id))) == original_chunks + inserted_chunks + upload_chunks
         plan = QueryAnalyzer().analyze(
             "Which report contains ddrpersistmarker?",
             "English",

@@ -134,7 +134,8 @@ def test_selected_plot_uses_one_grounded_visual_call() -> None:
     assert answer.visual_analysis_used is True
     assert answer.visual_validation_status == "accepted"
     assert answer.selected_plot_identifier == "pressure_time_plot_99"
-    assert "Visual description" in answer.answer
+    assert answer.model_paraphrase and "Visual description" in answer.model_paraphrase
+    assert "Visual description" not in answer.answer
     assert answer.visual_model == "visual-test-model"
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
@@ -79,4 +80,50 @@ def test_failure_chat_renders_complete_table_and_csv_download(monkeypatch, tmp_p
     ]
     assert [button.label for button in app.get("download_button")] == [
         "Download result CSV"
+    ]
+
+
+def test_public_workspace_has_no_upload_or_review_forms(monkeypatch, tmp_path: Path) -> None:
+    configure_test_database(monkeypatch, tmp_path)
+    path = Path(__file__).resolve().parents[2] / "streamlit_app.py"
+    app = AppTest.from_file(str(path), default_timeout=60).run()
+    for page in ("Upload & processing", "Identity mappings", "Trends & anomalies"):
+        app.sidebar.radio[0].set_value(page).run()
+        assert not app.exception
+        assert not app.get("file_uploader")
+        assert not any(button.label in {"Save review", "Save verified mapping"} for button in app.button)
+
+
+def test_private_workspace_stops_before_database_for_anonymous_users(monkeypatch) -> None:
+    monkeypatch.setenv("DDR_WORKSPACE_MODE", "private")
+    monkeypatch.setenv("DDR_DATABASE_URL", "postgresql+psycopg://example.invalid/unreachable")
+    path = Path(__file__).resolve().parents[2] / "streamlit_app.py"
+    app = AppTest.from_file(str(path), default_timeout=60).run()
+    assert not app.exception
+    assert not app.sidebar.radio
+    assert [button.label for button in app.button] == ["Sign in"]
+
+
+def test_private_workspace_requires_verified_unexpired_allowlisted_identity(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("DDR_WORKSPACE_MODE", "private")
+    monkeypatch.setenv("DDR_WORKSPACE_ALLOWED_EMAILS", "reviewer@example.invalid")
+    configure_test_database(monkeypatch, tmp_path)
+    path = Path(__file__).resolve().parents[2] / "streamlit_app.py"
+    claims = {
+        "is_logged_in": True,
+        "email": "reviewer@example.invalid",
+        "email_verified": False,
+        "exp": time.time() + 300,
+    }
+    app = AppTest.from_file(str(path), default_timeout=60)
+    app.user.update(claims)
+    app.run()
+    assert app.error and not app.sidebar.radio
+
+    app.user.update(email_verified=True)
+    app.run()
+    assert not app.exception
+    app.sidebar.radio[0].set_value("Upload & processing").run()
+    assert [element.proto.label for element in app.get("file_uploader")] == [
+        "PDFs and pressure images", "ZIP archives",
     ]

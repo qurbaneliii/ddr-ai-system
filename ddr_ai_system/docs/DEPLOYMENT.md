@@ -11,6 +11,8 @@ Required production values:
 
 ```toml
 DDR_DATABASE_URL = "postgresql+psycopg://..."
+DDR_WORKSPACE_MODE = "private"
+DDR_WORKSPACE_ALLOWED_EMAILS = "<comma-separated verified operator accounts>"
 DDR_ASSET_STORAGE_BACKEND = "database"
 DDR_ASSET_DATABASE_MAX_MB = 2
 DDR_BUILD_SHA = "<full-main-commit-sha>"
@@ -21,14 +23,24 @@ OPENAI_VLM_ENABLED = true
 OPENAI_VLM_MODEL = "gpt-5.6-luna"
 ```
 
-The OpenAI values are optional for deterministic/lexical operation. PostgreSQL and the database asset backend are required for live upload/restart compliance. If PostgreSQL is absent, the UI must say `temporary SQLite demo`.
+Configure Streamlit `[auth]` separately in deployment secrets and register the exact
+callback with the identity provider. Use an OIDC provider that issues verified `email`,
+`email_verified` and expiration `exp` claims. The private workspace is one shared
+permissions boundary. Host separate instances and databases when different groups
+must be isolated. Protect the deployment, including Streamlit media URLs, at the
+approved hosting perimeter. Verify authenticated and anonymous access before
+loading company documents.
+
+Public mode uses only the bundled snapshot and exposes read-only views. The OpenAI
+values are optional. PostgreSQL plus database asset storage are required for durable
+uploads. SQLite remains a temporary workspace.
 
 ## Production database procedure
 
 Use a secure operator environment; do not print the resolved URL.
 
 1. Verify a connection with a secret-safe success/failure check.
-2. Run `python -m alembic upgrade head` and confirm revision `0006`.
+2. Take an encrypted, access-controlled PostgreSQL backup with `pg_dump --format=custom`. Check `pg_restore --list` and rehearse restoration into a separate empty database. Back up any independently managed legacy image assets with their manifest. Run `python -m alembic upgrade head` and confirm revision `0006`.
 3. Query only whether `source_documents` is empty.
 4. If and only if empty, run:
 
@@ -52,7 +64,8 @@ Only after step 10 may live persistence be called complete.
 - The default backend is the bounded SQL `database` backend.
 - A non-ZIP upload larger than `DDR_ASSET_DATABASE_MAX_MB` is rejected before processing. Extracted ZIP members meet the same processing policy.
 - Stored content is verified by size and SHA-256; PDFs require a PDF signature and images must decode within pixel limits.
-- The 1–5 MB limit is suitable for the take-home demo. General large-file production use should add an explicitly authorized object store rather than silently retaining metadata only.
+- Direct PDF/image uploads and ZIP members share the configured source byte limit. The ZIP widget shows its separate compressed limit. Interactive ZIPs are limited to 100 entries and 100 MiB expanded, with a 20-file and compressed-size cap per submission.
+- New upload overlays can be regenerated from verified stored bytes and database marker evidence after restart. Packaged demo overlays remain available from the repository.
 
 ## Build and provider parity
 
@@ -72,10 +85,17 @@ If the SHA is old, the deployment is incomplete even when the URL returns HTTP 2
 ```powershell
 docker compose config --quiet
 docker compose up --build app
-docker compose --profile postgres up --build
+docker compose --profile postgres up -d postgres
 ```
 
-`docker compose config --quiet` validates configuration only. Run `docker info` before claiming runtime verification. The final local run could not reach Docker Desktop's Linux engine; no local container/PostgreSQL runtime claim is made.
+`docker compose config --quiet` validates configuration. Check the Docker daemon before container acceptance. The reliability audit used a separate local PostgreSQL 16.16 server for integration and restart verification.
+
+For a private Compose app, set the workspace mode, allowlist and PostgreSQL URL.
+Mount the operator-managed Streamlit secrets file read-only at
+`/app/.streamlit/secrets.toml` through a private Compose override. Before serving
+traffic, run `docker compose run --rm app python -m alembic upgrade head`
+against the approved target. The Streamlit entrypoint checks the PostgreSQL
+revision and leaves the migration to the operator.
 
 ## Rollback
 

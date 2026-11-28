@@ -2,6 +2,10 @@
 
 ## Secrets and identity
 
+- Public mode opens a fresh bundled-data snapshot and disables upload, anomaly-review and identity-mapping writes. A PostgreSQL connection requires private mode.
+- Private mode requires an unexpired, verified OIDC email on the configured allowlist. Reviews use that identity and the workspace database is shared among approved accounts. Deploy separate workspaces for separate data access groups.
+- Use a private hosting perimeter for confidential data and verify direct media access controls during deployment.
+
 - Secrets are accepted only from ignored `.env.local`, environment variables, or allowlisted Streamlit Secrets keys.
 - Database URLs, API keys, passwords, internal paths, and raw exceptions are never rendered. Build diagnostics contain sanitized modes/versions and a validated short hexadecimal SHA only.
 - Provider failures are reduced to authentication, rate, timeout, connection, HTTP-status, or empty-response categories.
@@ -21,12 +25,13 @@
 - Report text and prior chat text are untrusted. Conversation history resolves references only and is never evidence.
 - SQL is generated only by trusted handlers or validated as one bounded `SELECT` over allowlisted tables/columns.
 - OpenAI never supplies SQL, counts, source citations, units, mappings, candidate status, or engineering conclusions.
-- PDFs are not sent to a visual provider automatically. Only one explicitly selected stored pressure image may enter one bounded VLM request.
+- Each provider request requires UI permission. Text mode may include excerpts, source identifiers and the question. Visual mode sends one selected image with the question and bounded facts. Provider output is shown separately from deterministic evidence.
 - Generated numbers, filenames, units, mappings, anomaly confirmations, thresholds, causes, and recommendations are validated; rejected text is replaced by deterministic evidence.
 
 ## Data and transaction boundaries
 
 - SHA-256 content identity makes processing/repeated upload idempotent.
+- A savepoint covers extracted rows, retrieval chunks and original-byte persistence. Failed attempts keep a sanitized job status and can be retried.
 - PostgreSQL engines use `pool_pre_ping`; session errors roll back.
 - Model candidates have stable unique keys. Reviews append history and do not rewrite prior decisions.
 - The committed SQLite database uses `journal_mode=delete` and must pass integrity, quick, and foreign-key checks. WAL/SHM files are ignored and rejected by CI hygiene.

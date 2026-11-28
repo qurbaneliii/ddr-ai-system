@@ -5,6 +5,8 @@ services:
       - "8501:8501"
     environment:
       DDR_DATABASE_URL: ${DDR_DATABASE_URL:-sqlite:////app/data/processed/ddr_ai.db}
+      DDR_WORKSPACE_MODE: ${DDR_WORKSPACE_MODE:-public}
+      DDR_WORKSPACE_ALLOWED_EMAILS: ${DDR_WORKSPACE_ALLOWED_EMAILS:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.6-luna}
@@ -24,7 +26,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ddr_ai}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

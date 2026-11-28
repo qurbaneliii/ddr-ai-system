@@ -77,9 +77,14 @@ def test_database_constraints_and_summary_citations() -> None:
     db = session()
     _, report = seed(db)
     summary = build_daily_summary(db, report.id)
+    assert "page_number" not in summary.citations[0]
+    db.add(ReportSection(report_id=report.id, section_type="summary_activities",
+                         heading_raw="Summary of activities", page_number=2, text="Drilled ahead."))
+    db.flush()
+    summary = build_daily_summary(db, report.id)
     assert "1 operation rows" in summary.text
     assert summary.citations[0]["file_name"] == "report.pdf"
-    assert summary.citations[0]["page_number"] == 1
+    assert summary.citations[0]["page_number"] == 2
 
 
 def test_chat_fail_query_and_unresolved_mapping_contract() -> None:

@@ -29,7 +29,7 @@ def _audit(session: Session, question: str, answer: ChatAnswer, started: float) 
         QueryAudit(
             route=answer.route,
             question_hash=hashlib.sha256(question.encode("utf-8")).hexdigest(),
-            generated_sql=answer.sql,
+            generated_sql=None,
             status="complete",
             row_count=len(answer.rows),
             duration_seconds=round(time.perf_counter() - started, 4),
@@ -112,6 +112,13 @@ def _corpus_answer(
 
 
 def _deterministic_answer(session: Session, plan: QueryPlan) -> ChatAnswer:
+    if plan.intent == "invalid_date_filter":
+        text = (
+            "Etibarlı bir tarix və ya başlanğıcdan sona doğru tarix aralığı daxil edin (YYYY-MM-DD)."
+            if plan.target_language == "az" else
+            "Enter a valid date or a date range in ascending order (YYYY-MM-DD)."
+        )
+        return ChatAnswer(text, "not_found_corpus")
     if plan.intent == "unsupported_out_of_corpus":
         empty = RetrievalDiagnostics("ready", "not_applicable", 0, 0.0, 2, 0, 0, [])
         return _corpus_answer(plan, [], empty)
@@ -202,7 +209,8 @@ def _apply_plot_context(
         answer.fallback_reason = rejection
         return
     label = "Visual description" if language != "az" else "Vizual təsvir"
-    answer.answer = f"{answer.answer}\n\n{label}: {result.content}\n\n{deterministic}"
+    answer.answer = f"{answer.answer}\n\n{deterministic}"
+    answer.model_paraphrase = f"{label}: {result.content}"
     answer.answer_type = "deterministic facts + grounded VLM"
     answer.visual_analysis_used = True
     answer.visual_validation_status = "accepted"
@@ -218,16 +226,13 @@ def answer_question(
     language: str = "Auto",
     history: list[dict[str, str]] | None = None,
     plot_context: PlotImageContext | None = None,
+    audit_query: bool = True,
 ) -> ChatAnswer:
     """Plan safely, run a trusted handler or bounded corpus search, then verbalize facts."""
 
     started = time.perf_counter()
     active_provider = provider or LexicalFallbackProvider("No reachable LLM provider was supplied.")
-    planning_provider = (
-        LexicalFallbackProvider("Selected plots use deterministic query planning.")
-        if plot_context is not None
-        else active_provider
-    )
+    planning_provider = LexicalFallbackProvider("Evidence retrieval uses deterministic query planning.")
     plan = QueryAnalyzer().analyze(
         question,
         language,
@@ -256,11 +261,12 @@ def answer_question(
             evidence=answer.evidence[:40],
             limitations=answer.limitations,
         )
-    answer.answer = generated_text
+    answer.answer = deterministic_text
     if result is not None and fallback_reason is None:
         answer.provider = active_provider.mode_label
         answer.model = result.model
         answer.answer_type = "OpenAI-verbalized"
+        answer.model_paraphrase = generated_text
         answer.model_metrics = {
             "total_duration_ns": result.total_duration_ns,
             "prompt_eval_count": result.prompt_eval_count,
@@ -290,7 +296,8 @@ def answer_question(
             question=plan.standalone_question,
             language=plan.target_language,
         )
-    _audit(session, question, answer, started)
+    if audit_query:
+        _audit(session, question, answer, started)
     return answer
 
 

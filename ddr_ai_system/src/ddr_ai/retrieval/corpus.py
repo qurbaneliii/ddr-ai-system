@@ -461,7 +461,7 @@ class _CorpusIndex:
     char_matrix: csr_matrix | None = None
 
 
-_INDEX_CACHE: dict[tuple[str, str], _CorpusIndex] = {}
+_INDEX_CACHE: dict[tuple[object, str], _CorpusIndex] = {}
 
 
 def invalidate_retrieval_cache() -> None:
@@ -482,7 +482,7 @@ def _fingerprint(session: Session) -> str:
 
 def _index(session: Session) -> _CorpusIndex | None:
     fingerprint = _fingerprint(session)
-    identity = str(session.get_bind().engine.url.render_as_string(hide_password=True))
+    identity = session.get_bind().engine
     key = (identity, fingerprint)
     if key in _INDEX_CACHE:
         return _INDEX_CACHE[key]

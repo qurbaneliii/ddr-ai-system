@@ -7,6 +7,14 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ddr_ai.assets import PROJECT_ROOT
+from ddr_ai.common.hashing import sha256_file
+
+
+def matches_demo_source(source: Path, folder: str) -> bool:
+    reference = PROJECT_ROOT / "data" / "demo_images" / "source" / folder / source.name
+    return reference.is_file() and sha256_file(reference) == sha256_file(source)
+
 
 @dataclass(frozen=True, slots=True)
 class PlotBounds:
@@ -107,15 +115,20 @@ def connected_components(
 
 
 def fit_linear_axis(samples: list[tuple[float, float]]) -> dict[str, float] | None:
-    if len(samples) < 2:
+    if len(samples) < 3:
         return None
     pixels = np.asarray([sample[0] for sample in samples], dtype=float)
     values = np.asarray([sample[1] for sample in samples], dtype=float)
-    if np.ptp(pixels) < 5 or np.ptp(values) == 0:
+    if np.ptp(pixels) < 5 or np.ptp(values) == 0 or len(set(pixels)) != len(pixels):
+        return None
+    differences = np.diff(values[np.argsort(pixels)])
+    if not (np.all(differences > 0) or np.all(differences < 0)):
         return None
     slope, intercept = np.polyfit(pixels, values, 1)
     predicted = pixels * slope + intercept
     rmse = float(np.sqrt(np.mean((values - predicted) ** 2)))
+    if rmse > float(np.min(np.abs(differences))) * 0.1:
+        return None
     return {"slope": float(slope), "intercept": float(intercept), "rmse": rmse,
             "sample_count": len(samples)}
 

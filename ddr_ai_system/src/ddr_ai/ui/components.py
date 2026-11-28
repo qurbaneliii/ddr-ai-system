@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -26,27 +27,39 @@ def safe_metric(label: str, loader: Callable[[], int], *, suffix: str = "") -> N
         st.metric(label, "Unavailable")
 
 
-def render_plot_images(source_path: str | None, overlay_path: str | None) -> None:
+def render_plot_images(
+    source_path: str | None, overlay_path: str | None,
+    *, source: bytes | None = None, overlay: bytes | None = None,
+) -> None:
     source_column, overlay_column = st.columns(2)
     with source_column:
-        render_image_safely(
-            cast(ImageTarget, st),
-            source_path,
-            caption="Source image",
-            asset_label="Source image",
-        )
+        if source is not None:
+            st.image(source, caption="Source image", width="stretch")
+        else:
+            render_image_safely(
+                cast(ImageTarget, st), source_path, caption="Source image", asset_label="Source image"
+            )
     with overlay_column:
-        render_image_safely(
-            cast(ImageTarget, st),
-            overlay_path,
-            caption="Deterministic CV overlay",
-            asset_label="CV overlay",
-        )
+        if overlay is not None:
+            st.image(overlay, caption="Overlay from stored marker evidence", width="stretch")
+        else:
+            render_image_safely(
+                cast(ImageTarget, st), overlay_path,
+                caption="Deterministic CV overlay", asset_label="CV overlay",
+            )
+
+
+def _open_citation(filename: str, page: int | None, report_id: int | None) -> None:
+    st.session_state["citation_file"] = filename
+    st.session_state["citation_page"] = page
+    st.session_state["citation_report"] = report_id
+    st.session_state["workspace_page"] = "Report browser"
 
 
 def render_chat_message(message: dict[str, Any], index: int) -> None:
     with st.chat_message(message["role"]):
-        st.write(message["content"])
+        content = re.sub(r"([\\\[\]])", r"\\\1", str(message["content"]))
+        st.markdown(content)
         if message["role"] != "assistant":
             return
         st.caption(
@@ -79,8 +92,22 @@ def render_chat_message(message: dict[str, Any], index: int) -> None:
             with st.expander("Limitations"):
                 for limitation in message["limitations"]:
                     st.write(f"- {limitation}")
+        if message.get("model_paraphrase"):
+            with st.expander("Optional OpenAI wording"):
+                st.text(message["model_paraphrase"])
         if message.get("evidence"):
             with st.expander("Citations and evidence"):
+                for citation_index, citation in enumerate(message["evidence"][:8]):
+                    filename = citation.get("file_name") or citation.get("source_file")
+                    page = citation.get("page_number") or citation.get("failure_page")
+                    report_id = citation.get("report_id")
+                    if isinstance(filename, str) and filename.casefold().endswith(".pdf"):
+                        st.button(
+                            f"{filename} · page {page}" if isinstance(page, int) else filename,
+                            key=f"cite-{index}-{citation_index}", on_click=_open_citation,
+                            args=(filename, page if isinstance(page, int) else None,
+                                  report_id if isinstance(report_id, int) else None),
+                        )
                 st.json(message["evidence"])
         if message.get("rows"):
             frame = pd.DataFrame(message["rows"])

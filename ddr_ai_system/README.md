@@ -4,6 +4,11 @@ Evidence-first Daily Drilling Report processing, analytics, and grounded chat. T
 
 Public application: <https://ddr-intelligence-qurbaneliii.streamlit.app/>
 
+The reliability branch defaults to a read-only public demo using the bundled sample
+snapshot. For uploads and review, configure a private workspace and an approved
+identity provider. [Deployment](docs/DEPLOYMENT.md) covers access, storage, and
+rollback checks.
+
 The public URL is only considered current when its **Build & runtime** panel matches GitHub `main`, schema `0006`, and the configured database/provider modes. Code or CI success alone is not live-deployment proof.
 
 ## What is implemented
@@ -56,10 +61,10 @@ OPENAI_VLM_ENABLED=false
 OPENAI_VLM_MODEL=gpt-5.6-luna
 ```
 
-- SQLite is a validated local/public demo snapshot. Uploads made to its ephemeral runtime can disappear on restart even if bytes are stored inside that runtime database.
+- Public mode opens a fresh temporary copy of the bundled SQLite snapshot. Private SQLite is useful for local evaluation and may lose uploads when its runtime directory is removed.
 - PostgreSQL-compatible `DDR_DATABASE_URL` is required for durable deployment records.
 - `DDR_ASSET_STORAGE_BACKEND=database` stores accepted source bytes only up to `DDR_ASSET_DATABASE_MAX_MB` (1–5 MB). The uploader rejects a larger non-ZIP file before processing; extracted ZIP entries are subject to the same processing limit.
-- `OPENAI_VLM_ENABLED=true` allows only the explicitly selected stored plot image to enter the visual flow. PDFs are never sent automatically.
+- OpenAI requires permission for each chat question. Text mode sends retrieved excerpts. Visual mode sends the chosen plot image and question. Deterministic evidence stays visible when optional generated wording is available.
 - If OpenAI is absent or fails, the UI truthfully reports lexical/deterministic fallback.
 
 Seed an empty production database deliberately and idempotently:
@@ -75,9 +80,12 @@ The command refuses a non-empty target, records the seed version, repairs Postgr
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\evaluate_activity_classifier.py
+.\.venv\Scripts\python.exe scripts\evaluate_activity_classifier.py --retrain-grouped --output path/to/activity-evaluation.json
 .\.venv\Scripts\python.exe scripts\generate_ml_anomalies.py --dry-run
 .\.venv\Scripts\python.exe scripts\evaluate_chat.py
 .\.venv\Scripts\python.exe scripts\evaluate_ocr.py --mode surrogate --backend rapidocr --sample-count 3 --dpi 150
+.\.venv\Scripts\python.exe scripts\audit_snapshot.py
+.\.venv\Scripts\python.exe scripts\benchmark_runtime.py --runs 3
 ```
 
 The OCR surrogate is not a real scan benchmark. Populate `data/evaluation/ocr_manifest.csv` with authorized human annotations and use `--mode real --input-root ... --annotation-root ...` only when genuine scans are supplied.
