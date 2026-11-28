@@ -40,7 +40,9 @@ jobs:
           cache: pip
           cache-dependency-path: ddr_ai_system/pyproject.toml
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          python -m pip install --upgrade "pip>=26.2,<27"
+          python -m pip install -e ".[dev,ocr]"
       - name: Repository hygiene
         working-directory: .
         run: |

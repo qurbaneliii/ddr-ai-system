@@ -56,6 +56,7 @@ class ChatAnswer:
     export_filename: str | None = None
     provider: str = "Lexical fallback"
     model: str | None = None
+    model_paraphrase: str | None = None
     detected_language: str = "en"
     selected_language: str = "en"
     retrieval_query: str | None = None

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import datetime, time
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -23,6 +25,15 @@ from ddr_ai.db.models import (
 )
 
 IntentHandler = Callable[[Session, QueryPlan], ChatAnswer | None]
+
+
+def _report_period(plan: QueryPlan) -> list[Any]:
+    filters = []
+    if plan.date_from is not None:
+        filters.append(Report.period_end >= datetime.combine(plan.date_from, time.min))
+    if plan.date_to is not None:
+        filters.append(Report.period_end <= datetime.combine(plan.date_to, time.max))
+    return filters
 
 
 def _mapping(session: Session, plan: QueryPlan) -> ChatAnswer:
@@ -62,14 +73,14 @@ def _report_lookup(session: Session, plan: QueryPlan) -> ChatAnswer | None:
     statement = (
         select(Report, SourceDocument)
         .join(SourceDocument, SourceDocument.id == Report.source_document_id)
-        .where(Report.wellbore == plan.wellbore)
+        .where(Report.wellbore == plan.wellbore, *_report_period(plan))
         .order_by(Report.period_end.desc())
         .limit(plan.limit)
     )
     rows = []
     evidence = []
     for report, document in session.execute(statement):
-        report_date = report.filename_date or (report.period_end.date() if report.period_end else None)
+        report_date = report.period_end.date() if report.period_end else None
         rows.append(
             {
                 "wellbore": report.wellbore,
@@ -77,29 +88,28 @@ def _report_lookup(session: Session, plan: QueryPlan) -> ChatAnswer | None:
                 "completed_activities": report.summary_activities,
                 "planned_activities": report.summary_planned,
                 "file_name": document.file_name,
-                "page_number": 1,
             }
         )
         evidence.append(
             {
                 "evidence_id": f"report:{report.id}",
+                "report_id": report.id,
                 "source_type": "report_summary",
                 "file_name": document.file_name,
                 "wellbore": report.wellbore,
                 "report_date": report_date.isoformat() if report_date else None,
-                "page_number": 1,
                 "section": "summary_report",
             }
         )
     if not rows:
         return ChatAnswer(
-            f"The answer was not found in the processed DDR corpus: no stored report matches wellbore {plan.wellbore}.",
+            f"A matching report for {plan.wellbore} and the requested dates was not found in the processed DDR corpus.",
             "not_found_corpus",
-            limitations=["The requested wellbore is not present in the processed DDR corpus."],
+            limitations=["The result applies to reports in the processed DDR corpus."],
             confidence=1.0,
         )
     return ChatAnswer(
-        f"Found {len(rows)} recent report summaries for {plan.wellbore}; completed and planned activities are listed in the deterministic rows.",
+        f"Found {len(rows)} matching report summaries for {plan.wellbore}. The results show completed and planned activities.",
         "structured_report_lookup",
         rows=rows,
         evidence=evidence,
@@ -111,10 +121,10 @@ def _report_lookup(session: Session, plan: QueryPlan) -> ChatAnswer | None:
 def _daily_summary(session: Session, plan: QueryPlan) -> ChatAnswer:
     report_id = plan.report_id
     if report_id is None:
-        statement = select(Report.id)
+        statement = select(Report.id).where(*_report_period(plan))
         if plan.wellbore:
             statement = statement.where(Report.wellbore == plan.wellbore)
-        report_id = session.scalar(statement.order_by(Report.period_end.desc()))
+        report_id = session.scalar(statement.order_by(Report.period_end.desc(), Report.id.desc()).limit(1))
     if report_id is None:
         return ChatAnswer(
             "No reports are available to summarize.",
@@ -177,17 +187,21 @@ def _main_activity(session: Session, plan: QueryPlan) -> ChatAnswer | None:
 
 def _activity_aggregation(session: Session, plan: QueryPlan) -> ChatAnswer:
     lower = plan.standalone_question.casefold()
+    filters = _report_period(plan)
+    if plan.wellbore:
+        filters.append(Report.wellbore == plan.wellbore)
     if "fail" in lower:
         fail_statement = (
             select(Report.wellbore, func.count(Operation.id).label("fail_rows"))
             .join(Operation, Operation.report_id == Report.id)
-            .where(Operation.state_normalized == "fail")
+            .where(Operation.state_normalized == "fail", *filters)
             .group_by(Report.wellbore)
             .order_by(func.count(Operation.id).desc())
         )
-        rows = [{"wellbore": row[0], "fail_rows": row[1]} for row in session.execute(fail_statement)]
+        fail_results = session.execute(fail_statement).all()
+        rows = [{"wellbore": well, "fail_rows": count} for well, count in fail_results]
         return ChatAnswer(
-            f"Found {sum(row['fail_rows'] for row in rows)} operation rows marked fail across {len(rows)} wellbores.",
+            f"Found {sum(count for _, count in fail_results)} operation rows marked fail across {len(rows)} wellbores.",
             "structured_sql",
             rows=rows,
             evidence=rows,
@@ -203,12 +217,12 @@ def _activity_aggregation(session: Session, plan: QueryPlan) -> ChatAnswer:
             func.sum(Operation.duration_hours).label("duration_hours"),
         )
         .join(Operation, Operation.report_id == Report.id)
-        .where(Operation.main_activity_normalized.is_not(None))
+        .where(Operation.main_activity_normalized.is_not(None), *filters)
         .group_by(Report.wellbore, Operation.main_activity_normalized)
         .order_by(func.count(Operation.id).desc())
         .limit(min(plan.limit * 5, 100))
     )
-    rows = [
+    activity_rows = [
         {
             "wellbore": row[0],
             "activity": row[1],
@@ -218,10 +232,10 @@ def _activity_aggregation(session: Session, plan: QueryPlan) -> ChatAnswer:
         for row in session.execute(aggregation_statement)
     ]
     return ChatAnswer(
-        f"Ranked {len(rows)} wellbore/activity groups using stored operation rows.",
+        f"Ranked {len(activity_rows)} wellbore/activity groups using stored operation rows.",
         "structured_sql",
-        rows=rows,
-        evidence=rows[:20],
+        rows=activity_rows,
+        evidence=activity_rows[:20],
         limitations=["Operation-row frequency is not the same as engineering significance."],
         confidence=1.0,
         sql=str(aggregation_statement.compile(compile_kwargs={"literal_binds": False})),
@@ -246,6 +260,7 @@ def _anomaly_candidates(session: Session, plan: QueryPlan) -> ChatAnswer:
         Anomaly.validation_status,
         Anomaly.domain_validated,
     ).order_by(Anomaly.detector_type, Anomaly.category, Anomaly.validation_status)
+    grouped = session.execute(statement).all()
     rows = [
         {
             "detector_type": detector,
@@ -254,7 +269,7 @@ def _anomaly_candidates(session: Session, plan: QueryPlan) -> ChatAnswer:
             "domain_validated": validated,
             "candidate_count": count,
         }
-        for detector, category, status, validated, count in session.execute(statement)
+        for detector, category, status, validated, count in grouped
     ]
     if validated_only and not rows:
         return ChatAnswer(
@@ -267,9 +282,8 @@ def _anomaly_candidates(session: Session, plan: QueryPlan) -> ChatAnswer:
             sql=str(statement.compile(compile_kwargs={"literal_binds": False})),
         )
     by_detector: dict[str, int] = {}
-    for row in rows:
-        detector = str(row["detector_type"])
-        by_detector[detector] = by_detector.get(detector, 0) + int(row["candidate_count"])
+    for detector, _, _, _, count in grouped:
+        by_detector[detector] = by_detector.get(detector, 0) + count
     breakdown = ", ".join(f"{key}: {value}" for key, value in sorted(by_detector.items()))
     return ChatAnswer(
         f"Automated anomaly candidates by detector are {breakdown}. These records are candidates, not confirmed incidents.",
@@ -309,11 +323,12 @@ def _equipment_failures(session: Session, plan: QueryPlan) -> ChatAnswer:
         statement = statement.where(or_(*predicates))
     if plan.wellbore:
         statement = statement.where(Report.wellbore == plan.wellbore)
+    statement = statement.where(*_report_period(plan))
     statement = statement.order_by(Report.period_end.desc(), SourceDocument.file_name, EquipmentFailure.id).limit(500)
     rows = []
     evidence = []
     for failure, match, operation, report, document in session.execute(statement):
-        report_date = report.filename_date or (report.period_end.date() if report.period_end else None)
+        report_date = report.period_end.date() if report.period_end else None
         match_status = match.match_status if match else "unmatched"
         rows.append(
             {
@@ -339,6 +354,7 @@ def _equipment_failures(session: Session, plan: QueryPlan) -> ChatAnswer:
         evidence.append(
             {
                 "evidence_id": f"equipment_failure:{failure.id}",
+                "report_id": report.id,
                 "source_type": "equipment_failure",
                 "file_name": document.file_name,
                 "wellbore": report.wellbore,
@@ -465,22 +481,31 @@ def _plot_trend(session: Session, plan: QueryPlan) -> ChatAnswer | None:
         return None
     series = f"Well_{series_digits.group(0)}"
     plot_match = re.search(r"pressure_time_plot_\d{2}", lower)
+    if plot_match is None:
+        return ChatAnswer(
+            f"Choose a specific pressure-time plot for {series}. Series labels repeat across files.",
+            "not_found_corpus",
+        )
     statement = (
         select(PlotPoint, Plot, SourceDocument)
         .join(Plot, Plot.id == PlotPoint.plot_id)
         .join(SourceDocument, SourceDocument.id == Plot.source_document_id)
         .where(
             Plot.plot_type == "pressure_time",
+            Plot.plot_identifier == plot_match.group(0),
             PlotPoint.series_identifier == series,
             PlotPoint.observed_date.is_not(None),
             PlotPoint.y_value.is_not(None),
         )
     )
-    if plot_match:
-        statement = statement.where(Plot.plot_identifier == plot_match.group(0))
     points = list(session.execute(statement.order_by(PlotPoint.observed_date)))
-    x = [float(point.observed_date.toordinal()) for point, _, _ in points]
-    y = [float(point.y_value) for point, _, _ in points]
+    if len({plot.id for _, plot, _ in points}) != 1:
+        return ChatAnswer("The requested file and series must identify one plot with available points.",
+                          "not_found_corpus")
+    pairs = [(day, value) for point, _, _ in points
+             if (day := point.observed_date) is not None and (value := point.y_value) is not None]
+    x = [float(day.toordinal()) for day, _ in pairs]
+    y = [value for _, value in pairs]
     trend = robust_sparse_trend(x, y)
     plots = sorted({plot.plot_identifier for _, plot, _ in points})
     files = sorted({document.file_name for _, _, document in points})

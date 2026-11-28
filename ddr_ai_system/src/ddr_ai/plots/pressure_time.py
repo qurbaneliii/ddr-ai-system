@@ -16,6 +16,7 @@ from ddr_ai.plots.common import (
     detect_plot_bounds,
     fit_linear_axis,
     load_rgb,
+    matches_demo_source,
 )
 from ddr_ai.plots.ocr import read_tokens
 
@@ -25,7 +26,7 @@ SERIES_COLORS = {
     "Well_03": (44, 160, 44),
     "Well_04": (214, 39, 40),
 }
-DATE_RE = re.compile(r"(20\d{2})[-/.](0?[1-9]|1[0-2])")
+DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-/.](1[0-2]|0?[1-9])(?!\d)")
 
 
 def _axis_calibrations(rgb: np.ndarray, bounds: Any) -> tuple[dict[str, float] | None, dict[str, float] | None, list[dict[str, Any]]]:
@@ -93,10 +94,13 @@ def _detect_legend(components: dict[str, list[Component]], bounds: Any) -> tuple
 def digitize_pressure_time(path: str | Path, overlay_path: str | Path | None = None) -> dict[str, Any]:
     source = Path(path)
     rgb = load_rgb(source)
+    known_template = matches_demo_source(source, "time")
     bounds = detect_plot_bounds(rgb)
     components = _find_components(rgb, bounds)
     legend, legend_bbox = _detect_legend(components, bounds)
-    x_cal, y_cal, evidence = _axis_calibrations(rgb, bounds)
+    x_cal, y_cal, evidence = _axis_calibrations(rgb, bounds) if known_template else (None, None, [])
+    if not (x_cal and y_cal and x_cal["slope"] > 0 and y_cal["slope"] < 0 and len(legend) == 4):
+        x_cal = y_cal = None
     points: list[dict[str, Any]] = []
     index = 0
     for series, items in components.items():
@@ -108,7 +112,7 @@ def digitize_pressure_time(path: str | Path, overlay_path: str | Path | None = N
             observed_date = date.fromordinal(round(ordinal)).isoformat() if ordinal else None
             points.append({
                 "point_index": index,
-                "series_identifier": series,
+                "series_identifier": series if known_template else f"Unverified marker {series[-2:]}",
                 "pixel_x": item.x,
                 "pixel_y": item.y,
                 "observed_date": observed_date,
@@ -123,6 +127,8 @@ def digitize_pressure_time(path: str | Path, overlay_path: str | Path | None = N
         "code": "pressure_unit_unresolved",
         "message": "The source y-axis does not state a pressure unit.",
     }]
+    if not known_template:
+        warnings.append({"code": "unverified_plot_template", "numeric_values": "unavailable"})
     if len(legend) < 4:
         warnings.append({"code": "legend_detection_uncertain", "detected_series": sorted(legend)})
     if not x_cal or not y_cal:
@@ -140,7 +146,8 @@ def digitize_pressure_time(path: str | Path, overlay_path: str | Path | None = N
         output = Path(overlay_path)
         output.parent.mkdir(parents=True, exist_ok=True)
         overlay.save(output)
-    counts = {series: sum(point["series_identifier"] == series for point in points) for series in SERIES_COLORS}
+    counts = {str(label): sum(point["series_identifier"] == label for point in points)
+              for label in dict.fromkeys(point["series_identifier"] for point in points)}
     return {
         "plot_type": "pressure_time",
         "plot_identifier": source.stem,
@@ -151,9 +158,9 @@ def digitize_pressure_time(path: str | Path, overlay_path: str | Path | None = N
         "legend_bbox": legend_bbox,
         "legend_series_detected": sorted(legend),
         "legend_markers_excluded": len(legend),
-        "x_axis_label": "DATE",
-        "y_axis_label": "Pressure",
-        "x_unit": "date",
+        "x_axis_label": "DATE" if known_template else None,
+        "y_axis_label": "Pressure" if known_template else None,
+        "x_unit": "date" if known_template else None,
         "y_unit": None,
         "unit_status": "unknown",
         "calibration": {"x": x_cal, "y": y_cal, "ocr_evidence": evidence},

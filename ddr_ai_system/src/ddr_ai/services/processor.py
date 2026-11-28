@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 import mimetypes
 import time
+from contextlib import suppress
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ddr_ai.assets import PROJECT_ROOT, SUPPORTED_IMAGE_EXTENSIONS, portable_asset_path
@@ -30,18 +32,19 @@ from ddr_ai.db.session import session_scope
 from ddr_ai.ingestion.router import AssetKind, route_asset
 from ddr_ai.nlp.activity_classifier import enrich_operation_classifications
 from ddr_ai.pdf.document import parse_document_pdf
-from ddr_ai.pdf.ocr import BaseOCRBackend
+from ddr_ai.pdf.ocr import BaseOCRBackend, OCRUnavailableError
 from ddr_ai.plots import digitize_pressure_profile, digitize_pressure_time
 from ddr_ai.retrieval.corpus import replace_document_chunks
-from ddr_ai.services.asset_storage import persist_asset_record
+from ddr_ai.services.asset_storage import persist_asset_record, verify_source_file
 from ddr_ai.services.failure_correlations import replace_report_correlations
 
 LOGGER = logging.getLogger(__name__)
 
 
 def _safe_error(exc: Exception) -> str:
-    del exc
-    return "Processing failed. Review the server log for the error category."
+    if isinstance(exc, OCRUnavailableError):
+        return "OCR is unavailable. Ask the operator to configure OCR or use a text-based PDF."
+    return "Processing failed. Retry the file or ask the operator to check the processing job."
 
 
 def _source_for_path(
@@ -50,18 +53,19 @@ def _source_for_path(
     sha256: str,
     asset_kind: str,
     settings: Settings,
+    media_type: str,
 ) -> tuple[SourceDocument, bool]:
-    stored_path = (
-        portable_asset_path(path)
-        if path.suffix.casefold() in SUPPORTED_IMAGE_EXTENSIONS
-        else str(path.resolve())
-    )
-    existing = session.scalar(select(SourceDocument).where(SourceDocument.sha256 == sha256))
+    stored_path = f"sha256/{sha256}"
+    if path.suffix.casefold() in SUPPORTED_IMAGE_EXTENSIONS:
+        # For staged uploads, use the hash-addressed database asset.
+        with suppress(ValueError):
+            stored_path = portable_asset_path(path)
+    elif path.is_relative_to(PROJECT_ROOT):
+        stored_path = path.relative_to(PROJECT_ROOT).as_posix()
+    lookup = select(SourceDocument).where(SourceDocument.sha256 == sha256).with_for_update()
+    existing = session.scalar(lookup)
     if existing:
-        existing.source_path = stored_path
-        unchanged = existing.processing_status == "complete"
-        return existing, unchanged
-    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return existing, existing.processing_status == "complete"
     source = SourceDocument(
         sha256=sha256,
         file_name=path.name,
@@ -72,8 +76,16 @@ def _source_for_path(
         parser_version=settings.parser_version,
         processing_status="pending",
     )
-    session.add(source)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.add(source)
+            session.flush()
+    except IntegrityError:
+        # Concurrent PostgreSQL uploads can reach the unique hash insert together.
+        existing = session.scalar(lookup)
+        if existing is None:
+            raise
+        return existing, existing.processing_status == "complete"
     return source, False
 
 
@@ -84,6 +96,7 @@ def _persist_report(session: Session, source: SourceDocument, parsed: Any) -> No
         "pdf_version": parsed.pdf_version,
         "sentinel_count": parsed.sentinel_count,
     }
+    source.warning_count = len(parsed.warnings)
     for item in parsed.pages:
         session.add(
             Page(
@@ -114,7 +127,7 @@ def _persist_report(session: Session, source: SourceDocument, parsed: Any) -> No
         filename_date_match=parsed.filename_date_match,
         excluded_from_default_trends=parsed.excluded_from_default_trends,
         data_quality_status="candidate_warning" if parsed.warnings else "passed_automated_checks",
-        confidence=0.98,
+        confidence=min((item.confidence for item in parsed.pages), default=0.0),
     )
     session.add(report)
     session.flush()
@@ -243,6 +256,7 @@ def _unresolved_mapping(
 
 def _persist_plot(session: Session, source: SourceDocument, result: dict[str, Any]) -> None:
     overlay_path = result.get("overlay_path")
+    source.warning_count = len(result["warnings"])
     plot = Plot(
         source_document_id=source.id,
         plot_type=result["plot_type"],
@@ -338,28 +352,45 @@ def process_file(
     database_url: str,
     settings: Settings,
     ocr_backend: BaseOCRBackend | None = None,
+    write_overlay: bool = True,
 ) -> dict[str, Any]:
     source_path = Path(path)
     if not source_path.is_absolute():
         source_path = PROJECT_ROOT / source_path
     source_path = source_path.resolve()
-    if (
-        settings.asset_storage_backend.casefold().strip() == "database"
-        and source_path.stat().st_size > settings.asset_database_max_mb * 1024 * 1024
-    ):
+    started = time.perf_counter()
+    try:
+        size = source_path.stat().st_size
+    except OSError:
+        return {"path": str(source_path), "status": "rejected_invalid_file",
+                "error": "The source file could not be opened."}
+    if size > settings.persistent_upload_limit_mb * 1024 * 1024:
         return {
             "path": str(source_path),
             "status": "rejected_persistence_size_limit",
-            "sha256": sha256_file(source_path),
             "duration_seconds": 0.0,
-            "error": None,
+            "error": "The file exceeds the configured source size limit.",
         }
-    decision = route_asset(source_path)
-    digest = sha256_file(source_path)
-    started = time.perf_counter()
+    try:
+        media_type = mimetypes.guess_type(source_path.name)[0] or "application/octet-stream"
+        verify_source_file(source_path, media_type)
+        digest = sha256_file(source_path)
+        decision = route_asset(source_path, max_pdf_pages=settings.max_pdf_pages)
+        if decision.kind in {AssetKind.UNKNOWN_IMAGE, AssetKind.ZIP, AssetKind.UNSUPPORTED}:
+            raise ValueError("Unsupported file route")
+    except Exception as exc:
+        LOGGER.info("Source rejected before processing (%s)", type(exc).__name__)
+        return {
+            "path": str(source_path),
+            "status": "rejected_invalid_file",
+            "error": "Use a readable PDF within the page limit, or a supported pressure image "
+                     "whose filename includes pressure_profile or pressure_time.",
+        }
     with session_scope(database_url) as session:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
         source, unchanged = _source_for_path(
-            session, source_path, digest, decision.kind.value, settings
+            session, source_path, digest, decision.kind.value, settings, media_type
         )
         if unchanged:
             persist_asset_record(session, source, source_path, settings)
@@ -372,6 +403,7 @@ def process_file(
         )
         session.add(job)
         session.flush()
+        overlay: Path | None = None
         try:
             with session.begin_nested():
                 if decision.kind in {
@@ -393,25 +425,32 @@ def process_file(
                     )
                 elif decision.kind == AssetKind.PRESSURE_PROFILE:
                     overlay = (
-                        settings.processed_dir / "overlays" / f"{source_path.stem}_overlay.png"
+                        settings.processed_dir / "overlays" / f"{digest}_overlay.png"
+                        if write_overlay else None
                     )
                     _persist_plot(session, source, digitize_pressure_profile(source_path, overlay))
                 elif decision.kind == AssetKind.PRESSURE_TIME:
                     overlay = (
-                        settings.processed_dir / "overlays" / f"{source_path.stem}_overlay.png"
+                        settings.processed_dir / "overlays" / f"{digest}_overlay.png"
+                        if write_overlay else None
                     )
                     _persist_plot(session, source, digitize_pressure_time(source_path, overlay))
                 else:
                     raise ValueError(f"Unsupported processing route: {decision.kind.value}")
-            source.processing_status = "complete"
-            source.processed_at = datetime.now(UTC).replace(tzinfo=None)
-            source.warning_count = 0
-            session.flush()
-            replace_document_chunks(session, source.id)
-            persist_asset_record(session, source, source_path, settings)
-            job.status = "complete"
+                source.processing_status = "complete"
+                source.processed_at = datetime.now(UTC).replace(tzinfo=None)
+                source.error_message = None
+                session.flush()
+                replace_document_chunks(session, source.id)
+                persist_asset_record(session, source, source_path, settings)
+                job.status = "complete"
         except Exception as exc:
-            LOGGER.exception("Asset processing failed (%s)", decision.kind.value)
+            LOGGER.warning("Asset processing failed (%s, %s)", decision.kind.value, type(exc).__name__)
+            if overlay is not None:
+                try:
+                    overlay.unlink(missing_ok=True)
+                except OSError:
+                    LOGGER.warning("Could not remove incomplete plot overlay")
             message = _safe_error(exc)
             source.processing_status = "failed"
             source.error_message = message
@@ -425,6 +464,7 @@ def process_file(
             "status": job.status,
             "sha256": digest,
             "duration_seconds": job.duration_seconds,
+            "warnings": source.warning_count,
             "error": job.error_message,
         }
 

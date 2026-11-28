@@ -171,13 +171,12 @@ def _wellbore(question: str) -> str | None:
 
 
 def _dates(question: str) -> tuple[date | None, date | None]:
-    found = []
-    for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", question):
-        try:
-            found.append(date.fromisoformat(value))
-        except ValueError:
-            continue
-    return (found[0] if found else None, found[-1] if len(found) > 1 else (found[0] if found else None))
+    found = [date.fromisoformat(value) for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", question)]
+    if not found:
+        return None, None
+    if len(found) > 2 or found[0] > found[-1]:
+        raise ValueError("Ambiguous date range")
+    return found[0], found[-1]
 
 
 def _standalone(question: str, history: list[dict[str, str]]) -> tuple[str, str | None]:
@@ -288,8 +287,12 @@ class QueryAnalyzer:
         detected = detect_language(question)
         target = selected_target_language(language_selection, detected)
         wellbore = _wellbore(standalone)
-        date_from, date_to = _dates(standalone)
         intent, confidence = _deterministic_intent(standalone, wellbore)
+        try:
+            date_from, date_to = _dates(standalone)
+        except ValueError:
+            date_from = date_to = None
+            intent, confidence = "invalid_date_filter", 1.0
         search_terms = _terms(standalone)
         synonyms = _synonyms(search_terms, standalone)
         sort_direction = (

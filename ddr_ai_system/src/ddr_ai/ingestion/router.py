@@ -40,8 +40,12 @@ class PageRouteDecision:
     reason: str
 
 
-def classify_pdf(path: str | Path) -> RouteDecision:
+def classify_pdf(path: str | Path, *, max_pages: int | None = None) -> RouteDecision:
     with pdfplumber.open(path) as document:
+        if not document.pages:
+            raise ValueError("PDF has no pages")
+        if max_pages is not None and len(document.pages) > max_pages:
+            raise ValueError("PDF exceeds the page limit")
         page_decisions: list[PageRouteDecision] = []
         for page_number, page in enumerate(document.pages, start=1):
             text = page.extract_text(x_tolerance=2, y_tolerance=3) or ""
@@ -105,13 +109,13 @@ def classify_pdf(path: str | Path) -> RouteDecision:
     )
 
 
-def route_asset(path: str | Path) -> RouteDecision:
+def route_asset(path: str | Path, *, max_pdf_pages: int | None = None) -> RouteDecision:
     source = Path(path)
     suffix = source.suffix.lower()
     if suffix == ".zip":
         return RouteDecision(AssetKind.ZIP, 1.0, "ZIP extension", {})
     if suffix == ".pdf":
-        return classify_pdf(source)
+        return classify_pdf(source, max_pages=max_pdf_pages)
     if suffix in {".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
         with Image.open(source) as image:
             metrics = {"width": image.width, "height": image.height, "mode": image.mode}

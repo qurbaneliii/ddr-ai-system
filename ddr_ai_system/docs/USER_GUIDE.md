@@ -5,12 +5,12 @@ Start the app as described in the README. Open **Build & runtime** in the sideba
 ## Workspaces
 
 - **Overview** shows corpus counts, report coverage, and truthful persistence mode.
-- **Report browser** shows source summaries, sections, optional tables, operations, hashes, and page provenance.
-- **Activities** shows canonical main/subactivity, duration/state/remark, classification method, confidence, and model version. Existing committed rows should show `source_rule`.
+- **Report browser** filters by wellbore, date and report text. Open the extracted source page and download the verified original PDF when stored.
+- **Activities** aggregates all matching rows and pages the details. Source activity labels, normalized labels, method and model version have separate columns.
 - **Trends & anomalies** contains a cross-day parameter trend and the candidate-review workspace. Parameter trends require one known compatible unit, collapse duplicate dates, and expose exclusions. Candidate filters distinguish detector (`rule`, `data_quality`, `ml`), severity, review status, category, well, and activity.
 - **Pressure plots** shows source/overlay images, CV points, calibration, warnings, band candidates, and unknown-unit boundaries.
 - **Identity mappings** stores only reviewer-supported namespace links. Matching numbers do not establish identity.
-- **Upload & processing** validates and immediately processes PDFs/images/safe ZIPs. SHA duplicates skip re-extraction but refresh their persistent asset record. In PostgreSQL/database-asset mode, files above the persistent limit are rejected before processing.
+- **Upload & processing** is available after signing in to a private workspace. Use the document or ZIP field, check the displayed limits, and select **Validate and process**. The results show each file or member, including duplicates, errors and partial archives.
 - **Chat** renders answer type, provider/model, route, evidence source types, citations, limitations, result rows/CSV, trusted SQL, and optional query diagnostics.
 
 ## Reviewing an anomaly
@@ -18,8 +18,8 @@ Start the app as described in the README. Open **Build & runtime** in the sideba
 1. Open **Trends & anomalies**.
 2. Filter detector/status/category as needed.
 3. Choose a candidate ID.
-4. Expand **Record a domain review**.
-5. Select `confirmed`, `rejected`, or `needs_more_evidence`; enter a non-empty reviewer and optional note.
+4. Expand **Review history** in an authorized private workspace.
+5. Select `confirmed`, `rejected`, or `needs_more_evidence` and enter an optional note. The application records your verified workspace identity.
 6. Save. The new review appends to history; earlier reviews remain.
 
 An automated candidate is not an incident or recommendation. “Confirmed” means a named reviewer recorded that decision; the committed demo intentionally has no reviews.
@@ -32,6 +32,10 @@ An automated candidate is not an incident or recommendation. “Confirmed” mea
 4. Ask, for example:
    - `Bu seçilmiş pressure profile qrafikini mənbələrlə izah et.`
    - `Describe the selected pressure-time plot without assuming its pressure unit.`
+
+To request external processing, opt in before each question. The checkbox explains
+which content will be sent. Open **Citations and evidence** to navigate to a cited
+DDR page. The bundled demo stores extracted pages and has no original DDR PDF bytes.
 
 When VLM is disabled or fails, deterministic plot facts still answer. Unknown pressure units remain unknown. Visual wording must not claim a well mapping, cause, confirmed anomaly, threshold, or recommendation.
 

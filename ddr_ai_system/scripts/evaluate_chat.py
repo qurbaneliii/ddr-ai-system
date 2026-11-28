@@ -37,9 +37,10 @@ class ChatCase:
     answer_terms: tuple[str, ...] = ()
     history: tuple[dict[str, str], ...] = field(default_factory=tuple)
     require_rewrite: bool = False
+    expected_report_date: str | None = None
 
 
-CASES = (
+ORIGINAL_CASES = (
     ChatCase(
         "activity",
         "Which reports mention lost circulation during drilling operations?",
@@ -136,6 +137,51 @@ CASES = (
     ),
 )
 
+CASES = ORIGINAL_CASES + (
+    ChatCase(
+        "dated_report", "What activities were completed for 15/9-19 A on 1997-11-10?",
+        ("structured_report_lookup",), require_evidence=True, require_rows=True,
+        expected_report_date="1997-11-10",
+    ),
+    ChatCase(
+        "dated_report_az", "1997-11-10 tarixində 15/9-19 A üçün hansı işlər tamamlanan fəaliyyətlər idi?",
+        ("structured_report_lookup",), require_evidence=True, require_rows=True,
+        expected_language="az", expected_report_date="1997-11-10",
+    ),
+    ChatCase(
+        "known_well_impossible_date", "What was completed at 15/9-F-14 on 2099-01-01?",
+        ("not_found_corpus",),
+    ),
+    ChatCase(
+        "dated_daily_summary", "Give the daily summary for 15/9-19 A on 1997-11-10.",
+        ("hybrid_summary",), require_evidence=True, require_rows=True,
+        expected_report_date="1997-11-10",
+    ),
+    ChatCase(
+        "no_daily_summary_at_requested_date", "Daily summary for 15/9-F-14 on 2099-01-01.",
+        ("not_found_corpus",),
+    ),
+    ChatCase(
+        "unverified_mapping", "Do pressure_time_plot_01 and Well_01 belong to the same well?",
+        ("hybrid_mapping",), answer_terms=("Not established",),
+    ),
+    ChatCase(
+        "unscoped_plot_series", "What is the pressure trend for Well_01?",
+        ("not_found_corpus",), answer_terms=("series labels repeat",),
+    ),
+    ChatCase(
+        "future_equipment_failure", "Which equipment failures were recorded on 2099-01-01?",
+        ("not_found_corpus",),
+    ),
+    ChatCase(
+        "invalid_calendar_date", "What was completed at 15/9-F-14 on 2026-02-31?",
+        ("not_found_corpus",), answer_terms=("valid date",),
+    ),
+    ChatCase(
+        "backwards_range", "Show equipment failures from 2010-01-01 to 2000-01-01.",
+        ("not_found_corpus",), answer_terms=("ascending order",),
+    ),
+)
 
 def _git_sha() -> str:
     try:
@@ -171,6 +217,12 @@ def _check_case(case: ChatCase, answer: ChatAnswer, valid_files: set[str]) -> di
         or answer.detected_language == case.expected_language,
         "answer_terms": all(term.casefold() in answer.answer.casefold() for term in case.answer_terms),
         "follow_up_rewrite": not case.require_rewrite or bool(answer.rewritten_query),
+        "report_date": case.expected_report_date is None or (
+            bool(answer.rows) and all(
+                str(row.get("report_date") or row.get("period_end") or "")[:10] == case.expected_report_date
+                for row in answer.rows
+            )
+        ),
         "corpus_boundary": not (
             case.case_id == "current_oil_price_refusal" and answer.route != "not_found_corpus"
         ),

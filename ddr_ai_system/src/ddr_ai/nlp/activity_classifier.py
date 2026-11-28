@@ -233,7 +233,9 @@ def _metrics(labels: list[str], predictions: list[str]) -> dict[str, Any]:
     }
 
 
-def train_and_evaluate(dataset: ActivityTrainingDataset) -> tuple[dict[str, Any], dict[str, Any]]:
+def train_and_evaluate(
+    dataset: ActivityTrainingDataset, *, holdout_groups: list[int] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     artifact: dict[str, Any] = {"model_version": ACTIVITY_MODEL_VERSION}
     metrics: dict[str, Any] = {}
     for kind, all_labels in (("main", dataset.main_labels), ("sub", dataset.sub_labels)):
@@ -246,7 +248,8 @@ def train_and_evaluate(dataset: ActivityTrainingDataset) -> tuple[dict[str, Any]
         positions = [index for index, label in enumerate(all_labels) if label in eligible]
         texts = [dataset.texts[index] for index in positions]
         labels = [all_labels[index] for index in positions]
-        groups = [dataset.report_groups[index] for index in positions]
+        group_labels = dataset.report_groups if holdout_groups is None else holdout_groups
+        groups = [group_labels[index] for index in positions]
         train_index, test_index = grouped_train_test_indices(labels, groups)
         train_texts = [texts[index] for index in train_index]
         test_texts = [texts[index] for index in test_index]
@@ -267,7 +270,14 @@ def train_and_evaluate(dataset: ActivityTrainingDataset) -> tuple[dict[str, Any]
             "class_support": dict(sorted(support.items())),
             "model": model_metrics,
             "remark_keyword_baseline": baseline_metrics,
-            "report_group_overlap": 0,
+            "report_group_overlap": len(
+                {dataset.report_groups[positions[index]] for index in train_index}
+                & {dataset.report_groups[positions[index]] for index in test_index}
+            ),
+            "holdout_group_overlap": len(
+                {groups[index] for index in train_index} & {groups[index] for index in test_index}
+            ),
+            "held_out_groups": sorted({groups[index] for index in test_index}),
         }
         artifact[f"{kind}_model"] = model
     main_ok = (

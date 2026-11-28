@@ -33,9 +33,11 @@ def build_daily_summary(session: Session, report_id: int) -> GroundedSummary:
     report, document = row
     operations = session.scalars(select(Operation).where(Operation.report_id == report.id)
                                  .order_by(Operation.row_index)).all()
-    failures = session.scalars(select(ReportSection).where(
+    supporting_sections = session.scalars(select(ReportSection).where(
         ReportSection.report_id == report.id,
-        ReportSection.section_type == "equipment_failure_information",
+        ReportSection.section_type.in_(
+            ["equipment_failure_information", "summary_activities", "summary_planned"]
+        ),
     )).all()
     durations: dict[str, float] = {}
     for operation in operations:
@@ -55,7 +57,9 @@ def build_daily_summary(session: Session, report_id: int) -> GroundedSummary:
         "depth_end_mmd": depths[-1] if depths else None,
         "depth_change_m": round(depths[-1] - depths[0], 3) if len(depths) >= 2 else None,
         "fail_operation_count": len(fail_rows),
-        "equipment_failure_section_count": len(failures),
+        "equipment_failure_section_count": sum(
+            item.section_type == "equipment_failure_information" for item in supporting_sections
+        ),
         "summary_activities": summary_activities,
         "summary_planned": summary_planned,
         "excluded_from_default_trends": report.excluded_from_default_trends,
@@ -73,8 +77,11 @@ def build_daily_summary(session: Session, report_id: int) -> GroundedSummary:
         text += f" Source activity summary: {summary_activities}"
     if summary_planned:
         text += f" Planned: {summary_planned}"
-    citations = [{"file_name": document.file_name, "page_number": 1,
-                  "section": "summary_report", "report_id": report.id}]
+    citations = [
+        {"file_name": document.file_name, "page_number": item.page_number,
+         "section": item.section_type, "report_id": report.id}
+        for item in supporting_sections if item.section_type != "equipment_failure_information"
+    ] or [{"file_name": document.file_name, "section": "summary_report", "report_id": report.id}]
     citations.extend({"file_name": document.file_name, "page_number": item.page_number,
                       "section": "operations", "operation_row": item.row_index} for item in operations[:5])
     limitations = ["Automated summary; extracted source facts should be reviewed for engineering use."]

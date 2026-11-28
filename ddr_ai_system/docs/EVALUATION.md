@@ -2,6 +2,29 @@
 
 Generated evidence: 2026-07-21. Machine-readable results are under `data/processed/evaluations/`.
 
+These are historical evaluation artifacts. To rerun the report- and well-grouped
+activity benchmark, pass `--retrain-grouped` to `scripts/evaluate_activity_classifier.py`.
+The current chat script retains the original 13 cases and adds dated lookups,
+Azerbaijani phrasing and unverified identity checks. Use `--output` outside the
+repository to preserve checked-in artifacts.
+
+For plot evaluation, populate `data/evaluation/plot_annotations.csv` with reviewed
+native-resolution marker centers and the SHA-256 of the source image. Use one row
+per marker and supply expected numeric axis values when independently supported.
+Time-axis values use calendar ordinals. Run `scripts/evaluate_plot_annotations.py
+--annotations ... --image-root ... --tolerance-pixels 12`. The result records one-to-one
+marker precision/recall, pixel errors and anchor MAE, with the number of usable
+anchors. The pixel tolerance is an evaluation setting. It does not give a statistical
+error interval. Review at least 10 images per plot type for an initial domain
+evaluation, including varied scales, missing units, intersections and partially
+occluded markers. Keep unfamiliar templates in a separate evaluation group.
+
+For an initial genuine OCR benchmark, supply at least 20 authorized PDFs including
+10 scan-only and 10 mixed native/scanned documents across three source/layout groups.
+Annotate source page, report identity and timestamps, operation rows, selected
+cells, normalized numbers and raw units. Include low-quality scans, midnight
+rollovers and pages without target tables. Have a second reviewer check a subset.
+
 ## Corpus and database
 
 - Alembic revision: `0006`

@@ -1,5 +1,12 @@
 # Data Audit
 
+The figures below describe a historical audit performed with source files. Run
+`python scripts/audit_snapshot.py` to verify the current checkout separately.
+This checkout contains 1,000 PDF-derived reports and 60 matching source plot images.
+The overlay folder has 62 PNG files with 60 distinct hashes. Original DDR PDF files
+and stored asset rows are both absent.
+The one-day boundary report is `15_9_19_S_1992_09_17.pdf`.
+
 Generated: 2026-07-17T03:17:27.751454+00:00
 
 ## Independently verified results

@@ -9,6 +9,7 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEMO_DATABASE_URL = f"sqlite:///{(PROJECT_ROOT / 'data/processed/ddr_ai.db').as_posix()}"
 
 STREAMLIT_SECRET_KEYS = {
     "DDR_DATABASE_URL",
@@ -25,6 +26,10 @@ STREAMLIT_SECRET_KEYS = {
     "DDR_ASSET_STORAGE_BACKEND",
     "DDR_ASSET_DATABASE_MAX_MB",
     "DDR_BUILD_SHA",
+    "DDR_WORKSPACE_MODE",
+    "DDR_WORKSPACE_ALLOWED_EMAILS",
+    "DDR_MAX_UPLOAD_MB",
+    "DDR_MAX_PDF_PAGES",
 }
 
 
@@ -45,7 +50,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = Field(
-        default=f"sqlite:///{(PROJECT_ROOT / 'data/processed/ddr_ai.db').as_posix()}",
+        default=DEMO_DATABASE_URL,
         validation_alias=AliasChoices("DDR_DATABASE_URL", "DATABASE_URL"),
     )
     raw_dir: Path = PROJECT_ROOT / "data/raw"
@@ -55,6 +60,9 @@ class Settings(BaseSettings):
     parser_version: str = "0.3.0"
 
     max_upload_mb: int = Field(default=50, ge=1, le=250)
+    max_pdf_pages: int = Field(default=100, ge=1, le=500)
+    workspace_mode: str = "public"
+    workspace_allowed_emails: str = ""
     max_question_chars: int = Field(default=2000, ge=100, le=10000)
     max_chat_history: int = Field(default=20, ge=2, le=100)
     question_cooldown_seconds: float = Field(default=1.0, ge=0, le=60)

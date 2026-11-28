@@ -34,7 +34,7 @@ flowchart TD
 
 ## Processing boundaries
 
-- `streamlit_app.py` resolves one `Settings` object, prepares/migrates exactly one database URL, chooses a provider, displays secret-safe build identity, and dispatches one UI page.
+- `streamlit_app.py` selects the isolated public snapshot or authorizes private workspace identity before connecting. It checks the PostgreSQL schema and displays runtime identity.
 - `ingestion.router.classify_pdf()` inspects every PDF page with selectable-character, printable-ratio, image-count, and image-coverage metrics. All native pages produce `DIGITAL_PDF`, all OCR pages produce `SCANNED_PDF`, and a mixture produces `HYBRID_PDF`.
 - `pdf.document.parse_document_pdf()` is the unified orchestration boundary. Native and OCR results are merged in page order into one `ParsedReport`; `_persist_report()` remains the SQL boundary.
 - OCR tokens are immutable and include confidence, bounding box, block, paragraph, line, and page. `ocr_tables.py` reconstructs only project-specific DDR structures.
@@ -51,7 +51,7 @@ flowchart TD
 
 ## Chat and VLM boundaries
 
-- Query analysis is deterministic first. An optional structured OpenAI query-plan call returns slots, never SQL.
+- Chat retrieval uses deterministic query analysis and trusted SQL handlers. Optional external wording requires user permission for the next question.
 - Trusted handlers own summary, report, activity, failure, anomaly-candidate, plot, trend, and mapping queries. Everything else uses bounded word/character TF-IDF retrieval.
 - History may resolve a reference but is never evidence. Evidence packs cap excerpts, rows, and characters.
 - Optional generated wording is rejected if it invents a number, unit, citation, mapping, threshold, confirmed anomaly, cause, or recommendation.

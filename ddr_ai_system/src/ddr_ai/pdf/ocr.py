@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import timedelta
 from pathlib import Path
 
 import fitz
@@ -16,7 +17,14 @@ from ddr_ai.models.schemas import PageExtraction, ParsedReport, SectionExtractio
 from ddr_ai.pdf.filename import canonicalize_wellbore, parse_ddr_filename
 from ddr_ai.pdf.ocr_contracts import OCRResult, OCRToken
 from ddr_ai.pdf.ocr_tables import reconstruct_ddr_tables
-from ddr_ai.pdf.parser import PERIOD_RE, REPORT_NUMBER_RE, SPUD_RE, STATUS_RE, _parse_datetime
+from ddr_ai.pdf.parser import (
+    PERIOD_RE,
+    REPORT_NUMBER_RE,
+    SENTINEL_RE,
+    SPUD_RE,
+    STATUS_RE,
+    _parse_datetime,
+)
 
 
 class OCRUnavailableError(RuntimeError):
@@ -44,8 +52,8 @@ class TesseractOCRBackend(BaseOCRBackend):
 
     def recognize(self, image: Image.Image) -> OCRResult:
         try:
-            data = pytesseract.image_to_data(image, output_type=Output.DICT)
-        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError) as exc:
+            data = pytesseract.image_to_data(image, output_type=Output.DICT, timeout=30)
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError, RuntimeError) as exc:
             raise OCRUnavailableError("Scanned PDF OCR could not be executed.") from exc
         lines: dict[tuple[int, int, int], list[str]] = {}
         confidences: list[float] = []
@@ -124,7 +132,11 @@ def parse_scanned_pdf(
         for page_index, page in enumerate(document, start=1):
             if page_numbers is not None and page_index not in page_numbers:
                 continue
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            matrix = fitz.Matrix(scale, scale)
+            bounds = (page.rect * matrix).irect
+            if bounds.width * bounds.height > max_pixels:
+                raise ValueError("OCR page exceeds the configured safe pixel limit.")
+            pixmap = page.get_pixmap(matrix=matrix, alpha=False)
             image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
             prepared = _prepare_ocr_image(image, max_pixels=max_pixels)
             result = active_backend.recognize(prepared)
@@ -182,7 +194,7 @@ def parse_scanned_pdf(
         document.close()
 
     full_text = "\n".join(page_texts)
-    first_text = page_texts[0] if page_texts else ""
+    first_text = next((page.text for page in pages if page.page_number == 1), "")
     filename_identity = parse_ddr_filename(source)
     wellbore = None
     period_start = None
@@ -232,6 +244,14 @@ def parse_scanned_pdf(
         },
         *structured_warnings,
     ]
+    invalid_period = bool(
+        period_match and (period_start is None or period_end is None or period_start >= period_end)
+    )
+    before_spud = bool(period_end and spud_date and period_end < spud_date - timedelta(days=1))
+    if invalid_period:
+        warnings.append({"code": "invalid_report_period", "severity": "high"})
+    if before_spud:
+        warnings.append({"code": "period_precedes_spud_date", "severity": "high"})
     return ParsedReport(
         source_path=str(source.resolve()),
         file_name=source.name,
@@ -257,10 +277,11 @@ def parse_scanned_pdf(
         summary_planned=extract_summary(full_text, "Summary of planned activities (24 Hours)"),
         filename_identity_match=filename_match,
         filename_date_match=date_match,
-        excluded_from_default_trends=False,
+        excluded_from_default_trends=invalid_period or before_spud or date_match is False,
         sections=sections,
         operations=operations,
         equipment_failures=equipment_failures,
         fields=fields,
         warnings=warnings,
+        sentinel_count=len(SENTINEL_RE.findall(full_text)),
     )

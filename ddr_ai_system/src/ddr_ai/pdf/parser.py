@@ -57,8 +57,11 @@ def reconstruct_wrapped_cell(value: str | None, *, compact: bool = False) -> str
     return " ".join(output.split())
 
 
-def _parse_datetime(value: str) -> datetime:
-    return datetime.strptime(value, "%Y-%m-%d %H:%M")
+def _parse_datetime(value: str) -> datetime | None:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
 
 
 def operation_duration_hours(start_raw: str | None, end_raw: str | None) -> float | None:
@@ -67,7 +70,9 @@ def operation_duration_hours(start_raw: str | None, end_raw: str | None) -> floa
         end = datetime.combine(datetime.min.date(), time.fromisoformat(end_raw or ""))
     except ValueError:
         return None
-    if end <= start:
+    if end == start:
+        return None
+    if end < start:
         end += timedelta(days=1)
     return round((end - start).total_seconds() / 3600, 4)
 
@@ -378,6 +383,9 @@ def parse_ddr_pdf(path: str | Path) -> ParsedReport:
     date_match = period_end.date() == filename_identity.report_date if period_end and filename_identity else None
     warnings: list[dict[str, Any]] = []
     excluded = False
+    if period_match and (period_start is None or period_end is None or period_start >= period_end):
+        warnings.append({"code": "invalid_report_period", "severity": "high"})
+        excluded = True
     if filename_match is False:
         warnings.append({"code": "filename_header_identity_mismatch", "severity": "high"})
     if date_match is False:

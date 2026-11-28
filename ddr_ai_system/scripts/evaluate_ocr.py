@@ -272,9 +272,20 @@ def _representative_sources(limit: int) -> list[SourceDocument]:
         )
 
 
-def _source_path(document: SourceDocument) -> Path:
-    path = Path(document.source_path)
-    return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+def _source_path(document: SourceDocument, input_root: Path | None = None) -> Path:
+    if input_root is not None:
+        root = input_root.resolve(strict=True)
+        candidates = [
+            path.resolve() for path in root.rglob(document.file_name)
+            if path.is_file() and path.resolve().is_relative_to(root)
+        ]
+    else:
+        recorded = Path(document.source_path)
+        candidates = [recorded if recorded.is_absolute() else PROJECT_ROOT / recorded]
+    for path in candidates:
+        if path.is_file() and sha256_file(path) == document.sha256:
+            return path
+    raise FileNotFoundError("Original PDF missing or SHA-256 did not match.")
 
 
 def _score_surrogate(
@@ -282,8 +293,9 @@ def _score_surrogate(
     backend: BaseOCRBackend,
     workdir: Path,
     dpi: int,
+    input_root: Path | None = None,
 ) -> dict[str, Any]:
-    source = _source_path(document)
+    source = _source_path(document, input_root)
     native = parse_ddr_pdf(source)
     counts = Counter(
         [item.page_number for item in native.operations]
@@ -511,16 +523,16 @@ def _aggregate(samples: list[dict[str, Any]], attempted: int) -> dict[str, Any]:
             else samples
         )
         metric_sample_counts[key] = len(eligible)
-        result[key] = mean(float(sample[key]) for sample in eligible) if eligible else 0.0
-    result["failure_rate"] = (attempted - len(samples)) / max(attempted, 1)
+        result[key] = mean(float(sample[key]) for sample in eligible) if eligible else None
+    result["failure_rate"] = (attempted - len(samples)) / attempted if attempted else None
     metric_sample_counts["failure_rate"] = attempted
     result["metric_sample_counts"] = metric_sample_counts
     return result
 
 
-def _target_results(metrics: dict[str, Any]) -> dict[str, bool]:
+def _target_results(metrics: dict[str, Any]) -> dict[str, bool | None]:
     return {
-        name: (
+        name: None if metrics[name] is None else (
             float(metrics[name]) >= float(target["value"])
             if target["operator"] == ">="
             else float(metrics[name]) <= float(target["value"])
@@ -585,7 +597,7 @@ def main() -> None:
             workdir = Path(temporary)
             for source in sources:
                 try:
-                    samples.append(_score_surrogate(source, active_backend, workdir, args.dpi))
+                    samples.append(_score_surrogate(source, active_backend, workdir, args.dpi, args.input_root))
                 except Exception as exc:
                     failures.append(
                         {"source_id": str(source.id), "error_category": type(exc).__name__}
@@ -612,6 +624,8 @@ def main() -> None:
         "model_version": active_backend.name,
         "data_fingerprint": fingerprint,
         "sample_count": len(samples),
+        "attempted_count": attempted,
+        "status": "measured" if samples else "unavailable",
         "parameters": {
             "benchmark_type": benchmark_type,
             "real_scanned_inputs": real_inputs,
@@ -651,6 +665,8 @@ def main() -> None:
             indent=2,
         )
     )
+    if not samples:
+        raise SystemExit("No source samples could be evaluated. See the failure report.")
 
 
 if __name__ == "__main__":
